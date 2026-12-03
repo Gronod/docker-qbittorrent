@@ -152,7 +152,7 @@ jobs:
 
           webui_ready=false
           for _ in $(seq 1 30); do
-            if curl -fsS --output /dev/null http://127.0.0.1:18080/; then
+            if curl -fsS --header "Host: localhost" --output /dev/null http://127.0.0.1:18080/; then
               webui_ready=true
               break
             fi
@@ -179,7 +179,7 @@ jobs:
           fi
 
           cookie_jar="$(mktemp)"
-          curl -fsS --output /dev/null --cookie-jar "${cookie_jar}" -X POST \
+          curl -fsS --header "Host: localhost" --output /dev/null --cookie-jar "${cookie_jar}" -X POST \
             --data-urlencode "username=admin" \
             --data-urlencode "password=${webui_password}" \
             http://127.0.0.1:18080/api/v2/auth/login
@@ -189,7 +189,7 @@ jobs:
           fi
 
           docker exec "${container_name}" sh -c 'dd if=/dev/zero of=/config/torrent-source.bin bs=1M count=256 2>/dev/null'
-          add_response="$(curl -fsS --cookie "${cookie_jar}" -X POST \
+          add_response="$(curl -fsS --header "Host: localhost" --cookie "${cookie_jar}" -X POST \
             --data-urlencode "sourcePath=/config/torrent-source.bin" \
             --data-urlencode "torrentFilePath=/config/created.torrent" \
             --data-urlencode "format=v1" \
@@ -204,7 +204,7 @@ jobs:
           hashing_threads=""
           status_json=""
           for _ in $(seq 1 60); do
-            status_json="$(curl -fsS --cookie "${cookie_jar}" "http://127.0.0.1:18080/api/v2/torrentcreator/status?taskID=${task_id}")"
+            status_json="$(curl -fsS --header "Host: localhost" --cookie "${cookie_jar}" "http://127.0.0.1:18080/api/v2/torrentcreator/status?taskID=${task_id}")"
             task_status="$(printf '%s' "${status_json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0].get("status", ""))')"
             hashing_threads="$(printf '%s' "${status_json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0].get("hashingThreads", ""))')"
             if [[ ${task_status} == Finished ]]; then
