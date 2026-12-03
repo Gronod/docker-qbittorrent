@@ -147,8 +147,8 @@ jobs:
           docker logs "${container_name}" 2>&1 | grep -Fq '[ls.io-init] done.'
           docker logs "${container_name}" 2>&1 | grep -q 'Set BitTorrent/Session/HashingThreadsCount to 2'
           docker logs "${container_name}" 2>&1 | grep -q 'Set TorrentCreator/Manager/NumThreads to 2'
-          grep -q '^Session\\HashingThreadsCount=2$' "${config_dir}/qBittorrent/qBittorrent.conf"
-          grep -q '^Manager\\NumThreads=2$' "${config_dir}/qBittorrent/qBittorrent.conf"
+          docker exec "${container_name}" grep -q '^Session\\HashingThreadsCount=2$' /config/qBittorrent/qBittorrent.conf
+          docker exec "${container_name}" grep -q '^Manager\\NumThreads=2$' /config/qBittorrent/qBittorrent.conf
 
           webui_ready=false
           for _ in $(seq 1 30); do
