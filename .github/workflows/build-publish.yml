@@ -1,0 +1,251 @@
+name: Build and publish
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - .github/workflows/build-publish.yml
+      - Dockerfile
+      - Dockerfile.aarch64
+      - root/**
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ghcr-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ghcr.io/gronod/qbittorrent
+  LIBTORRENT_VERSION: "2.1.3"
+  QBITTORRENT_REPOSITORY: https://github.com/Gronod/qBittorrent.git
+  QBT_CLI_VERSION: "v1.8.24285.1"
+
+jobs:
+  resolve:
+    name: Resolve qBittorrent source revision
+    runs-on: ubuntu-latest
+    outputs:
+      qbt_commit: ${{ steps.resolve.outputs.qbt_commit }}
+      qbt_short: ${{ steps.resolve.outputs.qbt_short }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve master commit
+        id: resolve
+        run: |
+          set -euo pipefail
+          qbt_commit="$(git ls-remote "${QBITTORRENT_REPOSITORY}" refs/heads/master | awk '{print $1}')"
+          if [[ ! ${qbt_commit} =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Unable to resolve ${QBITTORRENT_REPOSITORY} master" >&2
+            exit 1
+          fi
+          qbt_short="${qbt_commit:0:12}"
+          {
+            echo "qbt_commit=${qbt_commit}"
+            echo "qbt_short=${qbt_short}"
+            echo "version=master-${qbt_short}"
+          } >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            arch_tag: amd64-latest
+            dockerfile: Dockerfile
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            arch_tag: arm64v8-latest
+            dockerfile: Dockerfile.aarch64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Create buildx builder
+        run: |
+          set -euo pipefail
+          docker buildx create --name ghcr-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Build and push architecture image
+        env:
+          BUILD_TAG: ghcr.io/gronod/qbittorrent:build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          build_date="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          docker buildx build \
+            --platform "${{ matrix.platform }}" \
+            --file "${{ matrix.dockerfile }}" \
+            --tag "${BUILD_TAG}" \
+            --tag "${IMAGE_NAME}:${{ matrix.arch_tag }}" \
+            --build-arg "BUILD_DATE=${build_date}" \
+            --build-arg "VERSION=${{ needs.resolve.outputs.version }}" \
+            --build-arg "LIBTORRENT_VERSION=${LIBTORRENT_VERSION}" \
+            --build-arg "QBT_CLI_VERSION=${QBT_CLI_VERSION}" \
+            --build-arg "QBITTORRENT_REPOSITORY=${QBITTORRENT_REPOSITORY}" \
+            --build-arg "QBITTORRENT_REF=${{ needs.resolve.outputs.qbt_commit }}" \
+            --label "org.opencontainers.image.source=https://github.com/Gronod/docker-qbittorrent" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.version=${{ needs.resolve.outputs.version }}" \
+            --cache-from "type=gha,scope=qbittorrent-${{ matrix.arch }}" \
+            --cache-to "type=gha,mode=max,scope=qbittorrent-${{ matrix.arch }}" \
+            --provenance=false \
+            --push \
+            .
+
+      - name: Smoke test image
+        env:
+          BUILD_TAG: ghcr.io/gronod/qbittorrent:build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker pull "${BUILD_TAG}"
+          docker run --rm --entrypoint /app/qbittorrent-nox "${BUILD_TAG}" --version
+          docker run --rm --entrypoint /bin/sh "${BUILD_TAG}" -c 'if ldd /app/qbittorrent-nox 2>&1 | grep -q "not found"; then ldd /app/qbittorrent-nox; exit 1; fi'
+
+          config_dir="$(mktemp -d)"
+          container_name="qbittorrent-smoke-${{ matrix.arch }}"
+          # shellcheck disable=SC2329
+          cleanup() {
+            docker rm -f "${container_name}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --detach \
+            --name "${container_name}" \
+            --env PUID=1000 \
+            --env PGID=1000 \
+            --env TZ=Etc/UTC \
+            --env TORRENT_CREATION_HASHING_THREADS=2 \
+            --env TORRENT_CREATION_CONCURRENT_TASKS=2 \
+            --publish 127.0.0.1:18080:8080 \
+            --volume "${config_dir}:/config" \
+            "${BUILD_TAG}"
+
+          for _ in $(seq 1 60); do
+            if docker logs "${container_name}" 2>&1 | grep -Fq '[ls.io-init] done.'; then
+              break
+            fi
+            sleep 2
+          done
+          docker logs "${container_name}" 2>&1 | grep -Fq '[ls.io-init] done.'
+          docker logs "${container_name}" 2>&1 | grep -q 'Set BitTorrent/Session/HashingThreadsCount to 2'
+          docker logs "${container_name}" 2>&1 | grep -q 'Set TorrentCreator/Manager/NumThreads to 2'
+          grep -q '^Session\\HashingThreadsCount=2$' "${config_dir}/qBittorrent/qBittorrent.conf"
+          grep -q '^Manager\\NumThreads=2$' "${config_dir}/qBittorrent/qBittorrent.conf"
+
+          webui_ready=false
+          for _ in $(seq 1 30); do
+            if curl -fsS --output /dev/null http://127.0.0.1:18080/; then
+              webui_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ ${webui_ready} != true ]]; then
+            echo "WebUI did not respond" >&2
+            docker logs "${container_name}" 2>&1 || true
+            exit 1
+          fi
+
+          echo "Testing torrent creation through the WebAPI"
+          webui_password=""
+          for _ in $(seq 1 20); do
+            webui_password="$(docker logs "${container_name}" 2>&1 | sed -n 's/.*temporary password is provided for this session: \([^[:space:]]*\).*/\1/p' | tail -1)"
+            if [[ -n ${webui_password} ]]; then
+              break
+            fi
+            sleep 1
+          done
+          if [[ -z ${webui_password} ]]; then
+            echo "Unable to find temporary WebUI password in container logs" >&2
+            exit 1
+          fi
+
+          cookie_jar="$(mktemp)"
+          login_response="$(curl -sS --cookie-jar "${cookie_jar}" -X POST \
+            --data-urlencode "username=admin" \
+            --data-urlencode "password=${webui_password}" \
+            http://127.0.0.1:18080/api/v2/auth/login)"
+          if [[ ${login_response} != Ok* ]]; then
+            echo "WebUI login failed: ${login_response}" >&2
+            exit 1
+          fi
+
+          docker exec "${container_name}" sh -c 'dd if=/dev/zero of=/config/torrent-source.bin bs=1M count=256 2>/dev/null'
+          add_response="$(curl -fsS --cookie "${cookie_jar}" -X POST \
+            --data-urlencode "sourcePath=/config/torrent-source.bin" \
+            --data-urlencode "torrentFilePath=/config/created.torrent" \
+            --data-urlencode "format=v1" \
+            --data-urlencode "pieceSize=0" \
+            --data-urlencode "ignoreDotfiles=true" \
+            --data-urlencode "private=false" \
+            --data-urlencode "startSeeding=false" \
+            http://127.0.0.1:18080/api/v2/torrentcreator/addTask)"
+          task_id="$(printf '%s' "${add_response}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["taskID"])')"
+
+          task_status=""
+          hashing_threads=""
+          status_json=""
+          for _ in $(seq 1 60); do
+            status_json="$(curl -fsS --cookie "${cookie_jar}" "http://127.0.0.1:18080/api/v2/torrentcreator/status?taskID=${task_id}")"
+            task_status="$(printf '%s' "${status_json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0].get("status", ""))')"
+            hashing_threads="$(printf '%s' "${status_json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0].get("hashingThreads", ""))')"
+            if [[ ${task_status} == Finished ]]; then
+              break
+            fi
+            if [[ ${task_status} == Failed ]]; then
+              echo "Torrent creation failed: ${status_json}" >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          printf 'Torrent creation status: %s\n' "${status_json}"
+          if [[ ${task_status} != Finished ]]; then
+            echo "Torrent creation did not finish" >&2
+            exit 1
+          fi
+          if [[ ${hashing_threads} != 2 ]]; then
+            echo "Expected 2 hashing threads, got ${hashing_threads}" >&2
+            exit 1
+          fi
+          docker exec "${container_name}" test -s /config/created.torrent
+
+  publish:
+    name: Publish multiarch image
+    needs:
+      - resolve
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Create multiarch manifest
+        run: |
+          set -euo pipefail
+          amd64_tag="${IMAGE_NAME}:build-${{ github.run_id }}-${{ github.run_attempt }}-amd64"
+          arm64_tag="${IMAGE_NAME}:build-${{ github.run_id }}-${{ github.run_attempt }}-arm64"
+          docker buildx imagetools create \
+            --tag "${IMAGE_NAME}:latest" \
+            --tag "${IMAGE_NAME}:${{ needs.resolve.outputs.version }}" \
+            "${amd64_tag}" \
+            "${arm64_tag}"
+          docker buildx imagetools inspect "${IMAGE_NAME}:latest"

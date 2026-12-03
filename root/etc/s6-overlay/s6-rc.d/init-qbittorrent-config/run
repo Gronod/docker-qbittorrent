@@ -9,6 +9,73 @@ if [[ ! -f /config/qBittorrent/qBittorrent.conf ]]; then
     cp /defaults/qBittorrent.conf /config/qBittorrent/qBittorrent.conf
 fi
 
+# validate torrent creation thread overrides
+if [[ -n ${TORRENT_CREATION_HASHING_THREADS} ]] && [[ ! ${TORRENT_CREATION_HASHING_THREADS} =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid TORRENT_CREATION_HASHING_THREADS value: ${TORRENT_CREATION_HASHING_THREADS}"
+    unset TORRENT_CREATION_HASHING_THREADS
+fi
+if [[ -n ${TORRENT_CREATION_CONCURRENT_TASKS} ]] && [[ ! ${TORRENT_CREATION_CONCURRENT_TASKS} =~ ^[1-9][0-9]*$ ]]; then
+    echo "Invalid TORRENT_CREATION_CONCURRENT_TASKS value: ${TORRENT_CREATION_CONCURRENT_TASKS}"
+    unset TORRENT_CREATION_CONCURRENT_TASKS
+fi
+
+# apply torrent creation thread overrides
+if [[ -n ${TORRENT_CREATION_HASHING_THREADS} ]] || [[ -n ${TORRENT_CREATION_CONCURRENT_TASKS} ]]; then
+    python3 <<'PYTHON'
+import os
+from pathlib import Path
+
+config_path = Path("/config/qBittorrent/qBittorrent.conf")
+updates = []
+
+if os.environ.get("TORRENT_CREATION_HASHING_THREADS"):
+    updates.append(("BitTorrent", "Session\\HashingThreadsCount", os.environ["TORRENT_CREATION_HASHING_THREADS"]))
+if os.environ.get("TORRENT_CREATION_CONCURRENT_TASKS"):
+    updates.append(("TorrentCreator", "Manager\\NumThreads", os.environ["TORRENT_CREATION_CONCURRENT_TASKS"]))
+
+def set_key(lines, section, key, value):
+    header = f"[{section}]"
+    section_start = next((index for index, line in enumerate(lines) if line.strip() == header), None)
+
+    if section_start is None:
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines.extend((f"{header}\n", f"{key}={value}\n"))
+        return
+
+    section_end = len(lines)
+    for index in range(section_start + 1, len(lines)):
+        if lines[index].lstrip().startswith("["):
+            section_end = index
+            break
+
+    for index in range(section_start + 1, section_end):
+        if "=" in lines[index] and lines[index].split("=", 1)[0].strip() == key:
+            lines[index] = f"{key}={value}\n"
+            return
+
+    insert_at = section_end
+    while insert_at > section_start + 1 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    lines.insert(insert_at, f"{key}={value}\n")
+
+try:
+    lines = config_path.read_text(encoding="utf-8").splitlines(keepends=True)
+except OSError as err:
+    print(f"Unable to read {config_path}: {err}")
+    raise SystemExit(0)
+
+for section, key, value in updates:
+    set_key(lines, section, key, value)
+    print(f"Set {section}/{key.replace(chr(92), '/')} to {value}")
+
+try:
+    config_path.write_text("".join(lines), encoding="utf-8")
+except OSError as err:
+    print(f"Unable to write {config_path}: {err}")
+PYTHON
+fi
+
 if [[ -z ${LSIO_NON_ROOT_USER} ]]; then
     # chown download directory if currently not set to abc
     if grep -qe ' /downloads ' /proc/mounts; then
