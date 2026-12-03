@@ -179,12 +179,12 @@ jobs:
           fi
 
           cookie_jar="$(mktemp)"
-          login_response="$(curl -sS --cookie-jar "${cookie_jar}" -X POST \
+          curl -fsS --output /dev/null --cookie-jar "${cookie_jar}" -X POST \
             --data-urlencode "username=admin" \
             --data-urlencode "password=${webui_password}" \
-            http://127.0.0.1:18080/api/v2/auth/login)"
-          if [[ ${login_response} != Ok* ]]; then
-            echo "WebUI login failed: ${login_response}" >&2
+            http://127.0.0.1:18080/api/v2/auth/login
+          if ! grep -q 'QBT_SID_' "${cookie_jar}"; then
+            echo "WebUI login did not produce a session cookie" >&2
             exit 1
           fi
 
