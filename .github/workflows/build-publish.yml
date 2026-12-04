@@ -139,14 +139,14 @@ jobs:
             "${BUILD_TAG}"
 
           for _ in $(seq 1 60); do
-            if docker logs "${container_name}" 2>&1 | grep -Fq '[ls.io-init] done.'; then
+            if docker logs "${container_name}" 2>&1 | grep -F '[ls.io-init] done.' >/dev/null; then
               break
             fi
             sleep 2
           done
-          docker logs "${container_name}" 2>&1 | grep -Fq '[ls.io-init] done.'
-          docker logs "${container_name}" 2>&1 | grep -q 'Set BitTorrent/Session/HashingThreadsCount to 2'
-          docker logs "${container_name}" 2>&1 | grep -q 'Set TorrentCreator/Manager/NumThreads to 2'
+          docker logs "${container_name}" 2>&1 | grep -F '[ls.io-init] done.' >/dev/null
+          docker logs "${container_name}" 2>&1 | grep 'Set BitTorrent/Session/HashingThreadsCount to 2' >/dev/null
+          docker logs "${container_name}" 2>&1 | grep 'Set TorrentCreator/Manager/NumThreads to 2' >/dev/null
           docker exec "${container_name}" grep -q '^Session\\HashingThreadsCount=2$' /config/qBittorrent/qBittorrent.conf
           docker exec "${container_name}" grep -q '^Manager\\NumThreads=2$' /config/qBittorrent/qBittorrent.conf
 
