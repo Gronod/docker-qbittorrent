@@ -68,6 +68,8 @@ app_setup_block: |
   This image builds qBittorrent from the `Gronod/qBittorrent` fork with multithreaded torrent creation enabled. Each creation job and the number of concurrent creation jobs both default to the number of logical CPU cores available to qBittorrent.
 
   Set `TORRENT_CREATION_HASHING_THREADS` to override the number of hashing threads used by each creation job, or `TORRENT_CREATION_CONCURRENT_TASKS` to override the number of creation jobs that can run at the same time. Both values must be positive integers. If the variables are unset, values already present in `qBittorrent.conf` are respected.
+
+  Both values can also be changed at runtime in the WebUI under Options, Advanced. `Hashing threads` controls the hashing threads used by each creation job, and `Concurrent torrent creation tasks` controls how many creation jobs can run at the same time. Changes made in the WebUI are stored in `qBittorrent.conf` and persist across restarts when the corresponding environment variable is unset. If an environment variable is set, it is applied again at container startup and takes precedence over the stored WebUI value.
 # init diagram
 init_diagram: |
   "qbittorrent:latest": {

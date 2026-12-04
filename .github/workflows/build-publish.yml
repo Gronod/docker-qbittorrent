@@ -227,6 +227,14 @@ jobs:
           fi
           docker exec "${container_name}" test -s /config/created.torrent
 
+          echo "Testing threading preference updates through the WebAPI"
+          curl -fsS --header "Host: localhost" --output /dev/null --cookie "${cookie_jar}" -X POST \
+            --data-urlencode 'json={"hashing_threads":3,"torrent_creation_concurrent_tasks":3}' \
+            http://127.0.0.1:18080/api/v2/app/setPreferences
+          preferences_json="$(curl -fsS --header "Host: localhost" --cookie "${cookie_jar}" \
+            http://127.0.0.1:18080/api/v2/app/preferences)"
+          printf '%s' "${preferences_json}" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["hashing_threads"] == 3; assert data["torrent_creation_concurrent_tasks"] == 3'
+
   publish:
     name: Publish multiarch image
     needs:
