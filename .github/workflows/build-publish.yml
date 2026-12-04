@@ -65,11 +65,6 @@ jobs:
             dockerfile: Dockerfile
             platform: linux/amd64
             runner: ubuntu-latest
-          - arch: arm64
-            arch_tag: arm64v8-latest
-            dockerfile: Dockerfile.aarch64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -236,7 +231,7 @@ jobs:
           printf '%s' "${preferences_json}" | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["hashing_threads"] == 3; assert data["torrent_creation_concurrent_tasks"] == 3'
 
   publish:
-    name: Publish multiarch image
+    name: Publish image
     needs:
       - resolve
       - build
@@ -246,14 +241,12 @@ jobs:
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
 
-      - name: Create multiarch manifest
+      - name: Create image manifest
         run: |
           set -euo pipefail
           amd64_tag="${IMAGE_NAME}:build-${{ github.run_id }}-${{ github.run_attempt }}-amd64"
-          arm64_tag="${IMAGE_NAME}:build-${{ github.run_id }}-${{ github.run_attempt }}-arm64"
           docker buildx imagetools create \
             --tag "${IMAGE_NAME}:latest" \
             --tag "${IMAGE_NAME}:${{ needs.resolve.outputs.version }}" \
-            "${amd64_tag}" \
-            "${arm64_tag}"
+            "${amd64_tag}"
           docker buildx imagetools inspect "${IMAGE_NAME}:latest"
